@@ -3625,7 +3625,25 @@ async function refreshProviders() {
   }
 }
 
+let desktopUrl = "";
+
+function openDesktopViewer() {
+  if (!desktopUrl) return;
+  try {
+    window.parent.postMessage(
+      {
+        magpie: 1,
+        id: `clean-login-desktop-${Date.now()}`,
+        method: "url.open",
+        params: { url: desktopUrl },
+      },
+      "*",
+    );
+  } catch {}
+}
+
 function render(data) {
+  desktopUrl = typeof data?.desktopUrl === "string" ? data.desktopUrl : "";
   const view = data?.providerSources;
   providerSourcesView = view || null;
   const providers = view && Array.isArray(view.providers)
@@ -5391,19 +5409,11 @@ async function toggleAccountBrowser(account, { fromDetail = false } = {}) {
       );
       toast(text.toastBrowserClosed);
     } else {
-      // Request a tab during the click. Only the host chooses the destination.
-      const desktop = new MessageChannel();
-      desktop.port1.onmessage = e => {
-        if (e.data === "blocked") toast("请允许 Magpie 打开新标签页");
-      };
-      window.parent.postMessage({magpie: 1, method: "clean-login.desktop"}, "*", [desktop.port2]);
-      let data;
-      try {
-        data = await api(accountBrowserPath(provider, key), { method: "POST", body: provider === "codex" ? { url: "https://chatgpt.com/" } : {} });
-      } finally {
-        desktop.port1.postMessage(data && data.browser?.open !== false ? "ready" : "cancel");
-        desktop.port1.close();
-      }
+      openDesktopViewer();
+      const data = await api(accountBrowserPath(provider, key), {
+        method: "POST",
+        body: provider === "codex" ? { url: "https://chatgpt.com/" } : {},
+      });
       updateAccountBrowserRecord(
         provider,
         key,
@@ -6573,27 +6583,8 @@ byId("signin-method").addEventListener("change", () => {
 byId("signin-start").addEventListener("click", (event) => {
   event.preventDefault();
   const isCodex = String(signInContext?.card?.id || signInContext?.card?.agentId || signInContext?.card?.signInProvider || "").trim().toLowerCase() === "codex";
-  if (!isCodex) {
-    startSignIn();
-    return;
-  }
-  // Codex runs in the NAS X display. The page is embedded in Magpie's public
-  // web app, so navigating this frame to the private noVNC address is blocked.
-  // Ask the top-level Magpie host to open a real new browser tab during the
-  // click gesture, then tell it to load noVNC once the sign-in flow is ready.
-  const desktop = new MessageChannel();
-  desktop.port1.onmessage = e => {
-    if (e.data === "blocked") toast("请允许 Magpie 打开新标签页");
-  };
-  window.parent.postMessage({magpie: 1, method: "clean-login.desktop"}, "*", [desktop.port2]);
-  const contextAtStart = signInContext;
-  Promise.resolve(startSignIn()).then(() => {
-    const ok = signInContext === contextAtStart && contextAtStart && !contextAtStart.busy && Boolean(contextAtStart.flow);
-    desktop.port1.postMessage(ok ? "ready" : "cancel");
-    desktop.port1.close();
-  }).catch(() => {
-    try { desktop.port1.postMessage("cancel"); desktop.port1.close(); } catch {}
-  });
+  if (isCodex) openDesktopViewer();
+  startSignIn();
 });
 byId("signin-submit-code").addEventListener("click", submitSignInCode);
 byId("signin-code").addEventListener("keydown", (event) => {
