@@ -13,6 +13,7 @@ import {
   DISK_MARGIN_BYTES,
   ENVIRONMENT_STATES,
   EXECUTABLE_ENV,
+  EXTRA_FONTS_DIR_ENV,
   EnvironmentError,
   GEOIP_MMDB_NAME,
   GEOIP_PROXY_ENV,
@@ -33,6 +34,7 @@ import {
   platformAsset,
   requiredDiskBytes,
   resolveBrowserAsset,
+  syncExtraFonts,
   scrubSensitiveImpitText,
 } from "../lib/browser-environment.mjs";
 import { ImpitNativeError } from "../lib/impit-native.mjs";
@@ -1242,4 +1244,34 @@ test("override installs keep their reuse semantics even with a different recorde
   expect(status.installed).toBe(true);
   expect(status.executablePath).toBe(oldExe);
   expect(status.checksumVerified).toBe(false);
+});
+
+test("syncExtraFonts copies missing fonts into Camoufox fonts dir idempotently", async () => {
+  const root = await tempRoot();
+  const extraDir = join(root, "extra-fonts");
+  const browserDir = join(root, "browser");
+  const fontsDir = join(browserDir, "fonts");
+  const exePath = join(browserDir, "camoufox");
+  await mkdir(extraDir, { recursive: true });
+  await mkdir(join(extraDir, "subdir"), { recursive: true });
+  await mkdir(fontsDir, { recursive: true });
+  await writeFile(exePath, "fake-exe");
+  await writeFile(join(extraDir, "NotoSansCJK.ttc"), "cjk-font-data");
+  await writeFile(join(extraDir, "Existing.ttf"), "new-data");
+  await writeFile(join(extraDir, ".hidden.ttf"), "ignored");
+  await writeFile(join(fontsDir, "Existing.ttf"), "original-data");
+
+  expect(await syncExtraFonts(exePath, {})).toEqual({ synced: 0, skipped: 0 });
+  expect(
+    await syncExtraFonts(exePath, { [EXTRA_FONTS_DIR_ENV]: extraDir }),
+  ).toEqual({ synced: 1, skipped: 1 });
+  expect(await readFile(join(fontsDir, "NotoSansCJK.ttc"), "utf8")).toBe("cjk-font-data");
+  expect(await readFile(join(fontsDir, "Existing.ttf"), "utf8")).toBe("original-data");
+  await expect(stat(join(fontsDir, ".hidden.ttf"))).rejects.toThrow();
+  await expect(stat(join(fontsDir, "subdir"))).rejects.toThrow();
+
+  // Second run skips both files without rewriting.
+  expect(
+    await syncExtraFonts(exePath, { [EXTRA_FONTS_DIR_ENV]: extraDir }),
+  ).toEqual({ synced: 0, skipped: 2 });
 });
