@@ -5136,6 +5136,15 @@ function renderDetailExit() {
   const status = byId("account-detail-exit-status");
   const save = byId("account-detail-exit-save");
   const key = accountDetailContext ? accountDetailContext.provider + "\u0000" + accountDetailContext.key : "";
+  // Never remember the placeholder as an explicit choice during the initial read.
+  if (!accountDetailExit) {
+    detailExitRenderedFor = null;
+    select.textContent = "";
+    select.disabled = true;
+    save.disabled = true;
+    status.hidden = true;
+    return;
+  }
   const previous = detailExitRenderedFor === key ? select.value : "";
   select.textContent = "";
   const inherit = document.createElement("option");
@@ -5382,7 +5391,19 @@ async function toggleAccountBrowser(account, { fromDetail = false } = {}) {
       );
       toast(text.toastBrowserClosed);
     } else {
-      const data = await api(accountBrowserPath(provider, key), { method: "POST", body: {} });
+      // Request a tab during the click. Only the host chooses the destination.
+      const desktop = new MessageChannel();
+      desktop.port1.onmessage = e => {
+        if (e.data === "blocked") toast("请允许 Magpie 打开新标签页");
+      };
+      window.parent.postMessage({magpie: 1, method: "clean-login.desktop"}, "*", [desktop.port2]);
+      let data;
+      try {
+        data = await api(accountBrowserPath(provider, key), { method: "POST", body: provider === "codex" ? { url: "https://chatgpt.com/" } : {} });
+      } finally {
+        desktop.port1.postMessage(data && data.browser?.open !== false ? "ready" : "cancel");
+        desktop.port1.close();
+      }
       updateAccountBrowserRecord(
         provider,
         key,
@@ -5896,7 +5917,7 @@ async function saveAccountNote() {
 // sinks out of the front row at once.
 async function saveAccountExit() {
   const context = accountDetailContext;
-  if (!context || exitSaving) return;
+  if (!context || exitSaving || !accountDetailExit || accountDetailExit.ok === false) return;
   const value = byId("account-detail-exit").value;
   // The read-only custom URL is a display of what magpie holds, not a choice
   // the page can send back.
@@ -5939,7 +5960,7 @@ async function saveAccountExit() {
     if (accountDetailContext === context) setDetailError(serverErrorText(error));
   } finally {
     exitSaving = false;
-    byId("account-detail-exit-save").disabled = accountDetailExit?.ok === false;
+    byId("account-detail-exit-save").disabled = !accountDetailExit || accountDetailExit.ok === false;
     byId("account-detail-exit-save").textContent = text.accountDetailExitSave;
   }
 }
@@ -6087,9 +6108,15 @@ function openAccountCheck(account) {
     `${view.fingerprint.id || text.accountFingerprintNone} · ${view.providerLabel}`;
   setCheckError("");
   setCheckView("setup");
-  renderCheckProxies(view.lastCheck?.proxyId || "");
+  // The account's own current exit is the right default for a fresh check.
+  // Only an account with no concrete stored exit (inherit/direct) falls back
+  // to the exit of its previous check, or to direct when it has none.
+  const assignedProxyId =
+    view.exit && typeof view.exit.proxyId === "string" ? view.exit.proxyId : "";
+  const preferredProxyId = assignedProxyId || view.lastCheck?.proxyId || "";
+  renderCheckProxies(preferredProxyId);
   if (!dialog.open) dialog.showModal();
-  refreshCheckProxies(view.lastCheck?.proxyId || "");
+  refreshCheckProxies(preferredProxyId);
   renderAccounts();
 }
 
@@ -6543,7 +6570,31 @@ byId("environment-retry").addEventListener("click", prepareEnvironment);
 byId("signin-method").addEventListener("change", () => {
   if (signInContext) renderSignInInputs(signInContext.card);
 });
-byId("signin-start").addEventListener("click", startSignIn);
+byId("signin-start").addEventListener("click", (event) => {
+  event.preventDefault();
+  const isCodex = String(signInContext?.card?.id || signInContext?.card?.agentId || signInContext?.card?.signInProvider || "").trim().toLowerCase() === "codex";
+  if (!isCodex) {
+    startSignIn();
+    return;
+  }
+  // Codex runs in the NAS X display. The page is embedded in Magpie's public
+  // web app, so navigating this frame to the private noVNC address is blocked.
+  // Ask the top-level Magpie host to open a real new browser tab during the
+  // click gesture, then tell it to load noVNC once the sign-in flow is ready.
+  const desktop = new MessageChannel();
+  desktop.port1.onmessage = e => {
+    if (e.data === "blocked") toast("请允许 Magpie 打开新标签页");
+  };
+  window.parent.postMessage({magpie: 1, method: "clean-login.desktop"}, "*", [desktop.port2]);
+  const contextAtStart = signInContext;
+  Promise.resolve(startSignIn()).then(() => {
+    const ok = signInContext === contextAtStart && contextAtStart && !contextAtStart.busy && Boolean(contextAtStart.flow);
+    desktop.port1.postMessage(ok ? "ready" : "cancel");
+    desktop.port1.close();
+  }).catch(() => {
+    try { desktop.port1.postMessage("cancel"); desktop.port1.close(); } catch {}
+  });
+});
 byId("signin-submit-code").addEventListener("click", submitSignInCode);
 byId("signin-code").addEventListener("keydown", (event) => {
   if (event.key === "Enter") submitSignInCode();

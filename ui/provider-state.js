@@ -31,6 +31,7 @@ export function localizedText(value, lang = "en") {
 // shown at sign-in is the source of truth.
 export function providerCanSignIn(provider) {
   if (provider?.nativeSignIn === true) return true;
+  if (String(provider?.id || provider?.agentId || "").trim().toLowerCase() === "codex") return true;
   // The new flag decides when the card carries it: a method is offered when it
   // is runnable, whatever kind it turns out to be. Older cards only carry the
   // boolean `browser`.
@@ -47,7 +48,9 @@ export function signInDoor(provider) {
   if (typeof provider?.signableMethod === "boolean" ? provider.signableMethod && provider?.signInProvider : provider?.browserMethod && provider?.signInProvider) {
     return "plugin";
   }
-  return provider?.nativeSignIn === true ? "native" : "none";
+  if (provider?.nativeSignIn === true) return "native";
+  if (String(provider?.id || provider?.agentId || "").trim().toLowerCase() === "codex") return "native";
+  return "none";
 }
 
 // --- the main list and the one collapsed catalog -------------------------
